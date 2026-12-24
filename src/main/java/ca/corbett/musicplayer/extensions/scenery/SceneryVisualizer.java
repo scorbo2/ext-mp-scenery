@@ -16,12 +16,15 @@ import ca.corbett.musicplayer.ui.UIReloadable;
 import ca.corbett.musicplayer.ui.VisualizationManager;
 import ca.corbett.musicplayer.ui.VisualizationTrackInfo;
 import ca.corbett.musicplayer.ui.VisualizationWindow;
+import ca.corbett.musicplayer.ui.VisualizerContext;
 
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 public class SceneryVisualizer extends VisualizationManager.Visualizer implements UIReloadable {
@@ -37,6 +40,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
     private static final int BASE_COMMENT_TIME_MS = 8888;
 
     private ImageScroller imageScroller;
+    private SceneryLoadWorker sceneryLoadWorker;
     private AnimatedTextRenderer textRenderer;
     private ImageAnimator textAnimator;
     private ImageAnimator companionAnimator;
@@ -65,6 +69,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
 
     // State vars:
     boolean isTrackAnnounced;
+    /** Monotonic (nanoTime) timestamps throughout - see initialize() and design doc §4.5: */
     long lastCommentTime;
     long lastSceneryChangeTime;
     boolean isCommentingNow;
@@ -104,9 +109,21 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
         // And force a load now so we have the latest settings:
         reloadUI();
 
-        // Background:
-        scenery = SceneryExtension.sceneryLoader.loadRandom(preferredSceneryTags);
-        imageScroller = new ImageScroller(scenery.getRandomImage(), width, height);
+        // Background scenery (design doc §3.8/§4.13): loading - JSON parsing,
+        // file I/O and image decoding - happens on a background worker, never on
+        // this thread. The first load is requested here; renderFrame() shows a
+        // plain backdrop until the first completed SceneryImage arrives, at which
+        // point the ImageScroller is created (or updated) on this thread:
+        if (sceneryLoadWorker != null) {
+            sceneryLoadWorker.shutdown(); // defensive: initialize() can follow a previous run
+        }
+        if (imageScroller != null) {
+            imageScroller.stop(); // a previous run left a stopped (and flushed) scroller behind
+            imageScroller = null;
+        }
+        sceneryLoadWorker = new SceneryLoadWorker(SceneryExtension.sceneryLoader);
+        sceneryLoadWorker.start();
+        sceneryLoadWorker.requestLoad(preferredSceneryTags);
 
         // Text window:
         textRenderer = new AnimatedTextRenderer(textWidth, 350, "", 16, effectiveFont, effectiveTextFg, effectiveTextBg);
@@ -122,16 +139,37 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
             VisualizationWindow.getInstance().toggleTextOverlayEnabled();
         }
 
-        lastCommentTime = 0; // force an immediate comment
-        lastSceneryChangeTime = System.currentTimeMillis(); // but wait to swap scenery
+        // Design doc §4.5: all pacing is measured off the monotonic clock, so system
+        // clock adjustments (NTP sync, the user changing the time) can't stretch or
+        // compress our comment and scenery schedules. Offsetting lastCommentTime into
+        // the past forces an immediate first comment and stays "old enough" even
+        // though nanoTime()'s origin is unspecified (same pattern as MusicPlayer
+        // Issue #129):
+        lastCommentTime = System.nanoTime() - TimeUnit.HOURS.toNanos(1);
+        lastSceneryChangeTime = System.nanoTime();
+        // Note: imageScroller stays null and scenery keeps whatever value it had (if
+        // any) until the first worker result arrives; see renderFrame() and applyScenery().
     }
 
     @Override
-    public void renderFrame(Graphics2D g, VisualizationTrackInfo trackInfo) {
+    public void renderFrame(VisualizerContext context) {
 
-        // Note how long it's been since we had a comment or a scenery change:
-        long timeSinceLastMessage = System.currentTimeMillis() - lastCommentTime;
-        long timeSinceLastSceneryChange = System.currentTimeMillis() - lastSceneryChangeTime;
+        Graphics2D g = context.getGraphics();
+        VisualizationTrackInfo trackInfo = context.getTrackInfo();
+
+        // Design doc §3.8/§4.13: scenery is loaded on a background worker. Pick up
+        // any finished result here, so all state mutation (and all Graphics2D use)
+        // stays on this render thread:
+        SceneryImage completedScenery = sceneryLoadWorker.pollCompleted();
+        if (completedScenery != null) {
+            applyScenery(completedScenery);
+        }
+
+        // Monotonic "now" for this frame (design doc §4.5). Elapsed times are
+        // converted back to milliseconds so the interval enums stay unchanged:
+        long nowNanos = context.getFrameTimeNanos();
+        long timeSinceLastMessage = (nowNanos - lastCommentTime) / 1_000_000;
+        long timeSinceLastSceneryChange = (nowNanos - lastSceneryChangeTime) / 1_000_000;
 
         // Look for track changes and make note of artist and track for text substitution:
         if (trackInfo != null) {
@@ -148,14 +186,20 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
             track = trackInfo.getTitle();
         }
 
-        // Render background scenery image
-        imageScroller.renderFrame(g);
+        // Render background scenery image. Until the very first scenery has finished
+        // loading (loading is async now - design doc §3.8), show a plain backdrop
+        // instead of blocking this thread on file I/O:
+        if (imageScroller != null) {
+            imageScroller.renderFrame(g);
+        }
+        else {
+            g.setColor(Color.BLACK);
+            g.fillRect(0, 0, context.getWidth(), context.getHeight());
+        }
 
         // Change the scenery if the track has changed and we are in SceneryInterval.TRACK:
         if (sceneryInterval == SceneryExtension.SceneryInterval.TRACK && ! isTrackAnnounced && ! isFirstFrame && trackInfo != null) {
-            scenery = SceneryExtension.sceneryLoader.loadRandom(preferredSceneryTags);
-            imageScroller.setImage(scenery.getRandomImage());
-            lastSceneryChangeTime = System.currentTimeMillis();
+            requestSceneryChange(nowNanos);
         }
 
         // Announce the track if it hasn't been done yet:
@@ -163,7 +207,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
             if (rotateCompanions) {
                 setCompanion(SceneryExtension.companionLoader.getRandom());
             }
-            beginComment(companion.getRandomTrackChangeMessage(), trackInfo);
+            beginComment(companion.getRandomTrackChangeMessage(), trackInfo, nowNanos);
             isTrackAnnounced = true;
         }
 
@@ -174,7 +218,9 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
             }
 
             // Does the companion have something to say about this artist, track, or scenery image?
-            List<String> responses = companion.getAllMatchingResponses(artist, track, scenery.getTags());
+            // (scenery may still be null while the very first load is in flight):
+            List<String> sceneryTags = (scenery != null) ? scenery.getTags() : List.of();
+            List<String> responses = companion.getAllMatchingResponses(artist, track, sceneryTags);
 
             // If nothing matched, OR if "include chit-chat" is selected, also add random chit-chat messages:
             if (responses.isEmpty() || mixChatChatWithResponses) {
@@ -194,7 +240,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
 
             // Pick any random entry from this list and go with it:
             if (! responses.isEmpty()) {
-                beginComment(responses.get(rand.nextInt(responses.size())), trackInfo);
+                beginComment(responses.get(rand.nextInt(responses.size())), trackInfo, nowNanos);
             }
 
             // If the companion had nothing to say, just skip (ideally this shouldn't happen... the companion needs more triggers!)
@@ -219,9 +265,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
         if (sceneryInterval != SceneryExtension.SceneryInterval.TRACK &&
             timeSinceLastSceneryChange > sceneryInterval.getIntervalMs()) {
             // TODO a transition might be nice instead of just a hard cut to the new one...
-            scenery = SceneryExtension.sceneryLoader.loadRandom(preferredSceneryTags);
-            imageScroller.setImage(scenery.getRandomImage());
-            lastSceneryChangeTime = System.currentTimeMillis();
+            requestSceneryChange(nowNanos);
         }
 
         companionAnimator.renderFrame(g);
@@ -234,6 +278,12 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
 
     @Override
     public void stop() {
+        // Shut the scenery worker down first: it may be mid-load, and design doc
+        // §4.8 says not to flush images a loader is still using. shutdown() lets an
+        // in-flight load finish but never publishes its result:
+        if (sceneryLoadWorker != null) {
+            sceneryLoadWorker.shutdown();
+        }
         if (imageScroller != null) {
             imageScroller.stop();
         }
@@ -327,7 +377,7 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
         }
     }
 
-    private void beginComment(String comment, VisualizationTrackInfo trackInfo) {
+    private void beginComment(String comment, VisualizationTrackInfo trackInfo, long nowNanos) {
         if (trackInfo != null) {
             // Do substitutions for ${artist}, ${track}, and ${album}:
             comment = comment.replaceAll("\\$\\{artist}", trackInfo.getArtist());
@@ -336,11 +386,43 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
         }
 
         isCommentingNow = true;
-        lastCommentTime = System.currentTimeMillis() + comment.length() * 25L; // give time to read longer messages; 1 extra second per 40 chars or so
+        // Give time to read longer messages; 1 extra second per 40 chars or so.
+        // Measured off the monotonic clock (design doc §4.5) so system clock
+        // changes can't stretch or shorten the display time:
+        lastCommentTime = nowNanos + TimeUnit.MILLISECONDS.toNanos(comment.length() * 25L);
         companionAnimator.setImage(companion.getRandomImage(effectiveTextBg));
         companionAnimator.setDestination(textX - companionAnimator.getImage().getWidth(), displayHeight - 500);
 
         textRenderer.setText(comment);
         textAnimator.setDestination(textX, displayHeight - 450);
+    }
+
+    /**
+     * Hands a scenery change request to the background worker (design doc
+     * §3.8/§4.13). The timer is reset at request time - not when the load
+     * completes - so a slow load can't cause the interval logic to re-request
+     * every frame while the worker is busy.
+     */
+    private void requestSceneryChange(long nowNanos) {
+        sceneryLoadWorker.requestLoad(preferredSceneryTags);
+        lastSceneryChangeTime = nowNanos;
+    }
+
+    /**
+     * Applies a completed SceneryImage on the render thread. The ImageScroller is
+     * created on the first completion and updated thereafter; setImage() performs
+     * the one-time display-fit pre-scale for each new image (design doc §4.13:
+     * "pre-scale scenery on image change" - the scroll loop only ever blits an
+     * already-scaled image, never resamples the full-resolution source per frame).
+     */
+    private void applyScenery(SceneryImage newScenery) {
+        scenery = newScenery;
+        BufferedImage image = newScenery.getRandomImage();
+        if (imageScroller == null) {
+            imageScroller = new ImageScroller(image, displayWidth, displayHeight);
+        }
+        else {
+            imageScroller.setImage(image);
+        }
     }
 }
