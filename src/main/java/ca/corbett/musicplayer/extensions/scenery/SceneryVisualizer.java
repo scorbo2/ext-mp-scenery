@@ -60,7 +60,11 @@ public class SceneryVisualizer extends VisualizationManager.Visualizer implement
     private SceneryExtension.Chattiness chattiness;
 
     private SceneryExtension.SceneryInterval sceneryInterval;
-    private List<String> preferredSceneryTags;
+    /**
+     * Defaults to empty so that a failed reloadUI() (early return on a property
+     * type mismatch) can never hand a null tag list down to the load worker:
+     */
+    private List<String> preferredSceneryTags = List.of();
 
     private int displayWidth;
     private int displayHeight;

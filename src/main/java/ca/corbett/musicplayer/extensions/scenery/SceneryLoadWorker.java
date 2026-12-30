@@ -84,12 +84,16 @@ class SceneryLoadWorker {
      * coalesce into this one (latest wins).
      *
      * @param preferredTags tag filter for the scenery selection; copied
-     *                      defensively, so the caller may mutate its list afterwards
+     *                      defensively, so the caller may mutate its list afterwards.
+     *                      Null is accepted and treated as "no filter": a null here
+     *                      means the caller's config load failed upstream, and it is
+     *                      better to show unfiltered scenery than to crash the
+     *                      visualizer on startup.
      */
     void requestLoad(List<String> preferredTags) {
         synchronized (requestLock) {
             requestedGeneration++;
-            pendingTags = List.copyOf(preferredTags);
+            pendingTags = (preferredTags == null) ? List.of() : List.copyOf(preferredTags);
             requestPending = true;
             requestLock.notifyAll();
         }

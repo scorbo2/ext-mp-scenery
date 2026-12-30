@@ -50,18 +50,22 @@ public class SceneryLoader {
      * cross-thread reason as in SceneryImage.
      */
     public synchronized SceneryImage loadRandom(List<String> preferredTags) {
+        // Treat null as "no filter" (defensive: a failed config load upstream may
+        // leave the caller with no tag list at all):
+        List<String> tags = (preferredTags == null) ? List.of() : preferredTags;
+
         // Filter our list of meta files if we were given preferred tags:
         List<File> candidates = new ArrayList<>();
-        if (! preferredTags.isEmpty()) {
+        if (! tags.isEmpty()) {
             for (File f : metaFiles) {
-                if (new HashSet<>(sceneryTagMap.get(f)).containsAll(preferredTags)) {
+                if (new HashSet<>(sceneryTagMap.get(f)).containsAll(tags)) {
                     candidates.add(f);
                 }
             }
         }
 
         // If our filter returned nothing, discard the filter:
-        if (! preferredTags.isEmpty() && candidates.isEmpty()) {
+        if (! tags.isEmpty() && candidates.isEmpty()) {
             log.warning("SceneryLoader: preferred tags filter returned nothing! Will select scenery randomly.");
         }
         if (candidates.isEmpty()) {

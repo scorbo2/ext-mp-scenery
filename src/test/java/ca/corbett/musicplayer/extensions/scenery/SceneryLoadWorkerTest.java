@@ -184,4 +184,28 @@ class SceneryLoadWorkerTest {
         assertNull(worker.pollCompleted());
         assertFalse(worker.isRunning());
     }
+
+    @Test
+    void requestLoad_withNullPreferredTags_shouldTreatAsNoFilterAndPublishScenery() throws Exception {
+        // GIVEN a worker backed by a loader with in-memory built-in scenery:
+        SceneryLoader loader = new SceneryLoader(null, List.of(testScenery()));
+        SceneryLoadWorker worker = new SceneryLoadWorker(loader);
+        worker.start();
+
+        try {
+            // WHEN we request a load with a null tag list (this is what the
+            // visualizer used to pass when its property reload failed early,
+            // and it used to blow up inside List.copyOf):
+            worker.requestLoad(null);
+
+            // THEN the request should be treated as "no filter" and still publish
+            // a usable result:
+            SceneryImage result = awaitCompletion(worker, 5000);
+            assertNotNull(result);
+            assertNotNull(result.getRandomImage());
+        }
+        finally {
+            worker.shutdown();
+        }
+    }
 }

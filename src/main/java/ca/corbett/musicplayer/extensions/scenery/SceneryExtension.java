@@ -69,8 +69,10 @@ public class SceneryExtension extends MusicPlayerExtension {
         </html>
         """;
 
-    private List<Companion> builtInCompanions;
-    private List<SceneryImage> builtInScenery;
+    // Final and never null: a failure while loading any single built-in must not
+    // leave these null, or the loaders built in loadJarResources() would NPE:
+    private final List<Companion> builtInCompanions = new ArrayList<>();
+    private final List<SceneryImage> builtInScenery = new ArrayList<>();
 
     public static CompanionLoader companionLoader;
     public static SceneryLoader sceneryLoader;
@@ -179,7 +181,6 @@ public class SceneryExtension extends MusicPlayerExtension {
     public void loadJarResources() {
         try {
             // Built-in companions:
-            builtInCompanions = new ArrayList<>();
             builtInCompanions.add(loadCompanion("sample_companions/RoboButler.json",
                                                 loadImage("sample_companions/RoboButler.jpg")));
             builtInCompanions.add(loadCompanion("sample_companions/BennyTheBear.json",
@@ -188,7 +189,6 @@ public class SceneryExtension extends MusicPlayerExtension {
                                                 loadImage("sample_companions/HeinrichDerHund.jpg")));
 
             // Built-in scenery:
-            builtInScenery = new ArrayList<>();
             builtInScenery.add(loadScenery("sample_scenery/Mountains.json",
                                            loadImage("sample_scenery/Mountains.jpg")));
             builtInScenery.add(loadScenery("sample_scenery/Stonehenge.json",
@@ -217,18 +217,16 @@ public class SceneryExtension extends MusicPlayerExtension {
                                                   : new File(externalDirCompanions),
                                               builtInCompanions);
 
-        // Now we can update our config list with a fully initialized CompanionChooser:
-        for (int i = 0; i < configProperties.size(); i++) {
-            if (configProperties.get(i).getFullyQualifiedName().equals(PROP_COMPANION)) {
-                configProperties.set(i, new CompanionChooserProperty(PROP_COMPANION,
-                                                                     "Choose your tour guide:",
-                                                                     companionLoader.getAll(), 0));
-            }
-            else if (configProperties.get(i).getFullyQualifiedName().equals(PROP_SCENERY_TAGS)) {
-                configProperties.set(i, new ListProperty<String>(PROP_SCENERY_TAGS, "Preferred tags:")
-                    .setItems(sceneryLoader.getUniqueTags()));
-            }
-        }
+        // Note: we deliberately do NOT touch configProperties here. The extension
+        // framework (swing-extras 3.0 ExtensionManager) invokes loadJarResources()
+        // BEFORE createConfigProperties(), hands us an EMPTY configProperties list,
+        // and then REPLACES configProperties wholesale with whatever
+        // createConfigProperties() returns. Mutating the list here is a silent
+        // no-op (and the framework logs "Don't try to access configProperties from
+        // the loadJarResources() method!" if you grow it). The real chooser and
+        // tag-list properties are therefore built directly in
+        // createConfigProperties(), which is guaranteed to run after the loaders
+        // above are initialized.
     }
 
     @Override
@@ -238,7 +236,10 @@ public class SceneryExtension extends MusicPlayerExtension {
 
         // Companion properties:
         configProperties.add(LabelProperty.createLabel(PROP_INTRO_LABEL, INTRO_LABEL_TEXT));
-        configProperties.add(new LabelProperty(PROP_COMPANION, "placeholder"));
+        configProperties.add(new CompanionChooserProperty(PROP_COMPANION,
+                                                          "Choose your tour guide:",
+                                                          companionLoader.getAll(),
+                                                          0));
         configProperties.add(new BooleanProperty(PROP_COMPANION_ROTATE, "Randomly rotate tour guides", false));
         configProperties.add(new BooleanProperty(PROP_ANNOUNCE_TRACK,
                                                  "Always comment when current track changes", true));
@@ -262,7 +263,8 @@ public class SceneryExtension extends MusicPlayerExtension {
             new EnumProperty<>(PROP_SCENERY_INTERVAL, "Change interval:", SceneryInterval.FIVE));
         configProperties.add(new EnumProperty<>(PROP_SCENERY_SPEED, "Scroll speed:", ImageScroller.ScrollSpeed.MEDIUM));
         configProperties.add(new DirectoryProperty(PROP_SCENERY_DIR, "Custom scenery:", true));
-        configProperties.add(new LabelProperty(PROP_SCENERY_TAGS, "placeholder"));
+        configProperties.add(new ListProperty<String>(PROP_SCENERY_TAGS, "Preferred tags:")
+                                 .setItems(sceneryLoader.getUniqueTags()));
 
         return configProperties;
     }
