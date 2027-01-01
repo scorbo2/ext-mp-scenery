@@ -24,12 +24,10 @@ public class SceneryLoader {
     private final List<File> metaFiles;
     private final Map<File, List<String>> sceneryTagMap;
     private final List<SceneryImage> builtIns;
-    private final ThreadLocalRandom rand;
 
     public SceneryLoader(File rootDir, List<SceneryImage> builtIns) {
         this.rootDir = rootDir;
         this.builtIns = new ArrayList<>(builtIns);
-        rand = ThreadLocalRandom.current();
         this.metaFiles = new ArrayList<>();
         this.sceneryTagMap = new HashMap<>();
         findMetaFiles(rootDir);
@@ -44,20 +42,30 @@ public class SceneryLoader {
      * If preferredTags is non-empty, the list will be filtered to just those
      * scenery images that contain all specified tags. If no images match the
      * filter, the filter is discarded. You can pass an empty list for no filter.
+     * <p>
+     * This method is synchronized and safe to call from any thread: it mutates the
+     * meta file lists when it discards an image that fails to load, and the scenery
+     * visualizer now calls it from a background worker (design doc §3.8/§4.13).
+     * ThreadLocalRandom is fetched per call rather than stashed, for the same
+     * cross-thread reason as in SceneryImage.
      */
-    public SceneryImage loadRandom(List<String> preferredTags) {
+    public synchronized SceneryImage loadRandom(List<String> preferredTags) {
+        // Treat null as "no filter" (defensive: a failed config load upstream may
+        // leave the caller with no tag list at all):
+        List<String> tags = (preferredTags == null) ? List.of() : preferredTags;
+
         // Filter our list of meta files if we were given preferred tags:
         List<File> candidates = new ArrayList<>();
-        if (! preferredTags.isEmpty()) {
+        if (! tags.isEmpty()) {
             for (File f : metaFiles) {
-                if (new HashSet<>(sceneryTagMap.get(f)).containsAll(preferredTags)) {
+                if (new HashSet<>(sceneryTagMap.get(f)).containsAll(tags)) {
                     candidates.add(f);
                 }
             }
         }
 
         // If our filter returned nothing, discard the filter:
-        if (! preferredTags.isEmpty() && candidates.isEmpty()) {
+        if (! tags.isEmpty() && candidates.isEmpty()) {
             log.warning("SceneryLoader: preferred tags filter returned nothing! Will select scenery randomly.");
         }
         if (candidates.isEmpty()) {
@@ -67,7 +75,7 @@ public class SceneryLoader {
         // Keep picking a random candidate until we find one that loads (no guarantee they will actually load):
         SceneryImage scenery = null;
         while (! candidates.isEmpty() && scenery == null) {
-            int index = rand.nextInt(candidates.size());
+            int index = ThreadLocalRandom.current().nextInt(candidates.size());
             try {
                 scenery = SceneryImage.load(candidates.get(index));
             }
@@ -84,7 +92,7 @@ public class SceneryLoader {
 
         // If we get here and we didn't find one, load one of the built-ins instead:
         if (scenery == null) {
-            scenery = builtIns.get(rand.nextInt(builtIns.size()));
+            scenery = builtIns.get(ThreadLocalRandom.current().nextInt(builtIns.size()));
         }
 
         // Return whatever we managed to find
@@ -93,9 +101,10 @@ public class SceneryLoader {
 
     /**
      * Goes through all meta files and returns a list of unique tags across all of them.
-     * The resulting list is sorted alphabetically.
+     * The resulting list is sorted alphabetically. Synchronized against loadRandom(),
+     * which can remove entries from the tag map when it discards a broken image.
      */
-    public List<String> getUniqueTags() {
+    public synchronized List<String> getUniqueTags() {
         Set<String> tags = new HashSet<>();
 
         for (File f : sceneryTagMap.keySet()) {

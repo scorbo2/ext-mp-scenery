@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.awt.Color;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -199,5 +201,40 @@ class CompanionTest {
         // THEN we should get them all back:
         assertEquals(4, actual.size());
         assertTrue(actual.containsAll(List.of("Response1", "Response2", "Response3", "Response4")));
+    }
+
+    @Test
+    void getRandomImage_withSameImageAndBorderColor_shouldReturnCachedVariant() {
+        // GIVEN a companion with a single source image:
+        BufferedImage sourceImage = new BufferedImage(20, 10, BufferedImage.TYPE_INT_RGB);
+        CompanionTrigger trigger = new CompanionTrigger(null, null, null, List.of("response"));
+        Companion companion = new Companion("Test", "desc", List.of(sourceImage), List.of(trigger));
+
+        // WHEN we ask for the bordered image twice with the same border color:
+        BufferedImage first = companion.getRandomImage(Color.BLACK);
+        BufferedImage second = companion.getRandomImage(Color.BLACK);
+
+        // THEN we should get the same cached instance back (design doc §4.13:
+        // border variants are cached, not rebuilt on every comment):
+        assertSame(first, second);
+
+        // AND the variant should have the expected bordered dimensions:
+        assertEquals(sourceImage.getWidth() + Companion.BORDER_WIDTH * 2, first.getWidth());
+        assertEquals(sourceImage.getHeight() + Companion.BORDER_WIDTH * 2, first.getHeight());
+    }
+
+    @Test
+    void getRandomImage_withDifferentBorderColor_shouldReturnDistinctVariants() {
+        // GIVEN a companion with a single source image:
+        BufferedImage sourceImage = new BufferedImage(20, 10, BufferedImage.TYPE_INT_RGB);
+        CompanionTrigger trigger = new CompanionTrigger(null, null, null, List.of("response"));
+        Companion companion = new Companion("Test", "desc", List.of(sourceImage), List.of(trigger));
+
+        // WHEN we ask for bordered images with two different border colors:
+        BufferedImage black = companion.getRandomImage(Color.BLACK);
+        BufferedImage white = companion.getRandomImage(Color.WHITE);
+
+        // THEN we should get two distinct variants (one per color):
+        assertNotSame(black, white);
     }
 }

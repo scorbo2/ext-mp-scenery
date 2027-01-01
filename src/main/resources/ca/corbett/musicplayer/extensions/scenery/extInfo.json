@@ -1,9 +1,9 @@
 {
   "name": "Scenery",
   "author": "steve@corbett.ca",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "targetAppName": "MusicPlayer",
-  "targetAppVersion": "4.0",
+  "targetAppVersion": "5.0",
   "shortDescription": "Gently scrolling scenery",
   "longDescription": "Gently scrolling scenery with programmable companions to provide commentary."
 }

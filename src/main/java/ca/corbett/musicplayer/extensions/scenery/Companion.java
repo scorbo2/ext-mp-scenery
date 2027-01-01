@@ -13,7 +13,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -70,6 +73,15 @@ public class Companion {
     public static final int DEFAULT_FONT_SIZE = 36;
     public static final int BORDER_WIDTH = 4;
 
+    /**
+     * Maximum number of bordered variants cached per Companion. Each variant is
+     * roughly (IMAGE_MAX_DIM + 2*BORDER_WIDTH) squared pixels, so the cap keeps
+     * worst-case memory in check while comfortably covering the (image, color)
+     * pairs actually used at runtime: a few images per companion and a few text
+     * background colors.
+     */
+    private static final int BORDERED_IMAGE_CACHE_MAX = 8;
+
     private final String name;
     private final String description;
     private String language;
@@ -80,6 +92,28 @@ public class Companion {
     private Font font;
     private Color textColor;
     private Color textBgColor;
+
+    /**
+     * Cache key for bordered companion image variants. BufferedImage uses identity
+     * equals/hashCode, which is exactly right here: companion images are stable
+     * instances loaded once at startup, so the same source image always hashes to
+     * the same key.
+     */
+    private record BorderedImageKey(BufferedImage sourceImage, Color borderColor) { }
+
+    /**
+     * Cache of already-bordered companion images, keyed by (source image, border
+     * color). Rebuilding a bordered variant on every comment is wasteful allocation
+     * and drawing (design doc §4.13: "cache companion border variants"), and the set
+     * of pairs actually used at runtime is small, so a bounded LRU is enough.
+     */
+    private final Map<BorderedImageKey, BufferedImage> borderedImages =
+        Collections.synchronizedMap(new LinkedHashMap<BorderedImageKey, BufferedImage>(8, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<BorderedImageKey, BufferedImage> eldest) {
+                return size() > BORDERED_IMAGE_CACHE_MAX;
+            }
+        });
 
     protected Companion(String name, String description, List<BufferedImage> images, List<CompanionTrigger> triggers) {
         this.name = name;
@@ -428,6 +462,12 @@ public class Companion {
         return total;
     }
 
+    /**
+     * Returns a random companion image with the specified border color, reusing a
+     * cached variant when one already exists for that (image, color) pair (design
+     * doc §4.13). The returned image must be treated as read-only - it may be
+     * shared with other callers via the cache.
+     */
     public BufferedImage getRandomImage(Color borderColor) {
         if (images == null || images.isEmpty()) {
             return null;
@@ -435,14 +475,26 @@ public class Companion {
         ThreadLocalRandom rand = ThreadLocalRandom.current();
         BufferedImage companionImage = images.get(rand.nextInt(images.size()));
 
-        BufferedImage image = new BufferedImage(companionImage.getWidth() + BORDER_WIDTH * 2,
-                                                companionImage.getHeight() + BORDER_WIDTH * 2,
+        BorderedImageKey key = new BorderedImageKey(companionImage, borderColor);
+        BufferedImage cached = borderedImages.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        BufferedImage bordered = buildBorderedImage(companionImage, borderColor);
+        borderedImages.put(key, bordered);
+        return bordered;
+    }
+
+    private static BufferedImage buildBorderedImage(BufferedImage sourceImage, Color borderColor) {
+        BufferedImage image = new BufferedImage(sourceImage.getWidth() + BORDER_WIDTH * 2,
+                                                sourceImage.getHeight() + BORDER_WIDTH * 2,
                                                 BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         g.setColor(borderColor);
         g.fillRect(0, 0, image.getWidth(), image.getHeight());
-        g.drawImage(companionImage, (image.getWidth() - companionImage.getWidth()) / 2,
-                    (image.getHeight() - companionImage.getHeight()) / 2, null);
+        g.drawImage(sourceImage, (image.getWidth() - sourceImage.getWidth()) / 2,
+                    (image.getHeight() - sourceImage.getHeight()) / 2, null);
         g.dispose();
         return image;
     }

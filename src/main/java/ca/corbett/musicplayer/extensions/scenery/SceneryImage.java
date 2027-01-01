@@ -19,12 +19,13 @@ public class SceneryImage {
 
     private final List<String> tags;
     private final List<BufferedImage> images;
-    private final ThreadLocalRandom rand;
 
     protected SceneryImage(List<BufferedImage> images, List<String> tags) {
-        this.images = images;
-        this.tags = tags;
-        rand = ThreadLocalRandom.current();
+        // Defensive copies: a SceneryImage is handed off from the load worker thread
+        // to the render thread (design doc §3.8: "hand off a completed immutable
+        // scenery object"), so its state must not alias anything the loader still holds:
+        this.images = List.copyOf(images);
+        this.tags = List.copyOf(tags);
     }
 
     /**
@@ -45,7 +46,11 @@ public class SceneryImage {
     }
 
     public BufferedImage getRandomImage() {
-        return images.get(rand.nextInt(images.size()));
+        // ThreadLocalRandom instances are per-thread by design. This object may be
+        // constructed on the SceneryLoadWorker thread and drawn on the render thread,
+        // so grab the current thread's instance at call time instead of stashing one
+        // at construction (design doc §7: single-thread usage per thread):
+        return images.get(ThreadLocalRandom.current().nextInt(images.size()));
     }
 
     /**
